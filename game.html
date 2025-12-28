@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>激ムズ・ブロック崩し - Ver 1.0 beta</title>
+    <style>
+        body { 
+            background: #1a1a1a; color: white; text-align: center; 
+            font-family: 'Helvetica Neue', Arial, sans-serif; 
+            margin: 0; padding: 0; overflow: hidden; touch-action: none;
+        }
+
+        /* ヘッダー周りの調整 */
+        .header-container {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            max-width: 480px;
+            margin: 10px auto;
+            padding: 0 10px;
+        }
+        .version-label { font-size: 14px; color: #0f0; opacity: 0.8; }
+        .info { font-size: 18px; color: #0f0; font-weight: bold; }
+        
+        #game-container { position: relative; width: 100%; max-width: 480px; margin: 0 auto; }
+        canvas { 
+            background: #000; display: block; border: 4px solid #444; border-radius: 8px; 
+            width: 100%; height: auto; box-sizing: border-box;
+        }
+        
+        /* リザルト画面 */
+        #result-screen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            display: none; flex-direction: column;
+            justify-content: center; align-items: center;
+            border: 4px solid #fff; box-sizing: border-box; z-index: 10;
+        }
+        #result-screen h2 { font-size: 32px; color: #ff3333; margin: 0; }
+        #restart-btn {
+            margin-top: 15px; padding: 12px 24px; font-size: 18px;
+            background: #0f0; border: none; cursor: pointer; font-weight: bold;
+            border-radius: 5px;
+        }
+
+        /* 製作者クレジット */
+        footer {
+            margin-top: 15px;
+            font-size: 14px;
+            color: #888;
+        }
+        .creator-name {
+            color: #fff;
+            font-weight: bold;
+            font-size: 16px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="header-container">
+    <div class="version-label">Ver 1.0 beta</div>
+    <div class="info">
+        SCORE: <span id="scoreText">0</span> | LEVEL: <span id="levelText">1</span>
+    </div>
+</div>
+
+<div id="game-container">
+    <canvas id="myCanvas" width="480" height="320"></canvas>
+    <div id="result-screen">
+        <h2>GAME OVER</h2>
+        <p>FINAL SCORE: <span id="finalScore">0</span></p>
+        <p>LEVEL: <span id="finalLevel">1</span></p>
+        <button id="restart-btn" onclick="resetGame()">もう一度プレイ</button>
+    </div>
+</div>
+
+<footer>
+    製作者 <span class="creator-name">みわ</span>
+</footer>
+
+<script>
+    const canvas = document.getElementById("myCanvas");
+    const ctx = canvas.getContext("2d");
+    const scoreText = document.getElementById("scoreText");
+    const levelText = document.getElementById("levelText");
+    const resultScreen = document.getElementById("result-screen");
+    const finalScoreDisplay = document.getElementById("finalScore");
+    const finalLevelDisplay = document.getElementById("finalLevel");
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(freq, duration, type = 'square') {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
+        osc.start(); osc.stop(audioCtx.currentTime + duration);
+    }
+
+    let score, level, speedMult, x, y, dx, dy, paddleX, bricks, isGameOver;
+    const ballRadius = 8;
+    const paddleHeight = 12;
+    const paddleWidth = 85;
+    const rowCount = 3;
+    const columnCount = 5;
+    const bWidth = 75;
+    const bHeight = 20;
+    const bPadding = 10;
+    const bOffsetTop = 30;
+    const bOffsetLeft = 35;
+
+    function initBricks() {
+        bricks = [];
+        for(let c=0; c<columnCount; c++) {
+            bricks[c] = [];
+            for(let r=0; r<rowCount; r++) {
+                bricks[c][r] = { x: 0, y: 0, status: 1 };
+            }
+        }
+    }
+
+    function resetGame() {
+        score = 0; level = 1; speedMult = 3; isGameOver = false;
+        x = canvas.width / 2; y = canvas.height - 30;
+        dx = speedMult; dy = -speedMult;
+        paddleX = (canvas.width - paddleWidth) / 2;
+        scoreText.innerText = score; levelText.innerText = level;
+        resultScreen.style.display = "none";
+        initBricks();
+        draw();
+    }
+
+    // マウス・タッチ共通のパドル更新処理
+    function updatePaddle(clientX) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const relativeX = (clientX - rect.left) * scaleX;
+        if(relativeX > 0 && relativeX < canvas.width) {
+            paddleX = relativeX - paddleWidth / 2;
+        }
+    }
+
+    document.addEventListener("mousemove", (e) => updatePaddle(e.clientX));
+    document.addEventListener("touchmove", (e) => {
+        updatePaddle(e.touches[0].clientX);
+        e.preventDefault();
+    }, { passive: false });
+
+    function collisionDetection() {
+        for(let c=0; c<columnCount; c++) {
+            for(let r=0; r<rowCount; r++) {
+                let b = bricks[c][r];
+                if(b.status == 1) {
+                    if(x > b.x && x < b.x + bWidth && y > b.y && y < b.y + bHeight) {
+                        dy = -dy; b.status = 0; score += 10;
+                        scoreText.innerText = score;
+                        playSound(600, 0.1);
+                        if(score === (rowCount * columnCount * 10 * level)) {
+                            levelUp();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    function levelUp() {
+        playSound(800, 0.5, 'sine');
+        level++; levelText.innerText = level;
+        speedMult += 0.8; 
+        dx = (dx > 0 ? speedMult : -speedMult);
+        dy = -speedMult; 
+        x = canvas.width / 2; y = canvas.height - 30;
+        initBricks();
+    }
+
+    function draw() {
+        if(isGameOver) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // ブロック描画
+        for(let c=0; c<columnCount; c++) {
+            for(let r=0; r<rowCount; r++) {
+                if(bricks[c][r].status == 1) {
+                    let brickX = (c*(bWidth+bPadding)) + bOffsetLeft;
+                    let brickY = (r*(bHeight+bPadding)) + bOffsetTop;
+                    bricks[c][r].x = brickX; bricks[c][r].y = brickY;
+                    ctx.beginPath(); ctx.rect(brickX, brickY, bWidth, bHeight);
+                    ctx.fillStyle = `hsl(${level * 50}, 70%, 50%)`;
+                    ctx.fill(); ctx.closePath();
+                }
+            }
+        }
+        
+        // ボール
+        ctx.beginPath(); ctx.arc(x, y, ballRadius, 0, Math.PI*2);
+        ctx.fillStyle = "#fff"; ctx.fill(); ctx.closePath();
+        
+        // パドル
+        ctx.beginPath(); ctx.rect(paddleX, canvas.height - paddleHeight, paddleWidth, paddleHeight);
+        ctx.fillStyle = "#00DDFF"; ctx.fill(); ctx.closePath();
+
+        collisionDetection();
+
+        if(x + dx > canvas.width - ballRadius || x + dx < ballRadius) {
+            dx = -dx; playSound(400, 0.05);
+        }
+        if(y + dy < ballRadius) {
+            dy = -dy; playSound(400, 0.05);
+        } else if(y + dy > canvas.height - ballRadius) {
+            if(x > paddleX && x < paddleX + paddleWidth) {
+                dy = -dy; playSound(300, 0.1);
+            } else {
+                gameOver(); return;
+            }
+        }
+        x += dx; y += dy;
+        requestAnimationFrame(draw);
+    }
+
+    function gameOver() {
+        isGameOver = true;
+        playSound(150, 0.8, 'sawtooth');
+        finalScoreDisplay.innerText = score;
+        finalLevelDisplay.innerText = level;
+        resultScreen.style.display = "flex";
+    }
+
+    resetGame();
+</script>
+
+</body>
+</html>
